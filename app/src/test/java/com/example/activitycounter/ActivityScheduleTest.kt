@@ -5,7 +5,7 @@ import com.example.activitycounter.model.ActivityStatus.COMPLETED
 import com.example.activitycounter.model.ActivityStatus.LATE
 import com.example.activitycounter.model.ActivityStatus.MISSED
 import com.example.activitycounter.model.ActivityStatus.PENDING
-import com.example.activitycounter.model.daysLeftInCycle
+import com.example.activitycounter.model.daysLeftInPeriod
 import com.example.activitycounter.model.periodLabel
 import com.example.activitycounter.model.periodName
 import com.example.activitycounter.model.sortedByUrgency
@@ -17,7 +17,8 @@ import org.junit.Test
 import java.util.Calendar
 import java.util.TimeZone
 
-// October 2026: Mon 5, Wed 7, Mon 12, Mon 19, Sun 25 (DST ends), Mon 26.
+// October 2026: Mon 5, Wed 7, Thu 8, Mon 12, Thu 15, Thu 22, Sun 25 (DST ends), Thu 29.
+// Periods run from the day an activity was created or last completed, not from Monday.
 class ActivityScheduleTest {
     private val tz = TimeZone.getTimeZone("Europe/Riga")
 
@@ -31,26 +32,44 @@ class ActivityScheduleTest {
         ActivityItem(name = "Test", periodDays = periodDays, createdAt = createdAt, lastCompletedAt = lastCompletedAt)
 
     @Test
-    fun weekly_neutralThenYellowThenRed() {
+    fun weekly_neverCompleted_countsWeeksFromTheDayItWasCreated() {
+        // Created on a Wednesday: neutral until Tuesday, yellow for a week, then red
         val a = activity(7, createdAt = at(10, 7))
-        assertEquals(PENDING, a.status(at(10, 11, 23, 59), tz))
-        assertEquals(LATE, a.status(at(10, 12, 0, 1), tz))
-        assertEquals(LATE, a.status(at(10, 18, 23, 59), tz))
-        assertEquals(MISSED, a.status(at(10, 19, 0, 1), tz))
+        assertEquals(PENDING, a.status(at(10, 7, 12, 1), tz))
+        assertEquals(PENDING, a.status(at(10, 13, 23, 59), tz))
+        assertEquals(LATE, a.status(at(10, 14, 0, 1), tz))
+        assertEquals(LATE, a.status(at(10, 20, 23, 59), tz))
+        assertEquals(MISSED, a.status(at(10, 21, 0, 1), tz))
         assertEquals(MISSED, a.status(at(11, 30), tz))
     }
 
     @Test
-    fun weekly_completedStaysGreenUntilMondayThenResets() {
-        val a = activity(7, createdAt = at(10, 7), lastCompletedAt = at(10, 20))
-        assertEquals(COMPLETED, a.status(at(10, 25, 23, 59), tz))
-        assertEquals(PENDING, a.status(at(10, 26, 0, 1), tz))
-        assertEquals(LATE, a.status(at(11, 2, 0, 1), tz))
+    fun weekly_completedOnThursday_isDueAgainNextThursday_notOnMonday() {
+        val a = activity(7, createdAt = at(10, 5), lastCompletedAt = at(10, 8, 18))
+        assertEquals(COMPLETED, a.status(at(10, 8, 18, 1), tz))
+        // Monday comes and goes; it stays done
+        assertEquals(COMPLETED, a.status(at(10, 12), tz))
+        assertEquals(COMPLETED, a.status(at(10, 14, 23, 59), tz))
+        // The next Thursday it's due again, at midnight whatever time it was completed
+        assertEquals(PENDING, a.status(at(10, 15, 0, 1), tz))
+        assertEquals(PENDING, a.status(at(10, 21, 23, 59), tz))
+        assertEquals(LATE, a.status(at(10, 22, 0, 1), tz))
+        // The week with the daylight saving change is still seven days
+        assertEquals(LATE, a.status(at(10, 28, 23, 59), tz))
+        assertEquals(MISSED, a.status(at(10, 29, 0, 1), tz))
+    }
+
+    @Test
+    fun completingLate_startsTheNewPeriodFromThatDay() {
+        // Red by 21 Oct; completed on Saturday 24 Oct
+        val a = activity(7, createdAt = at(10, 7)).toggleCompleted(at(10, 24), tz)
+        assertEquals(COMPLETED, a.status(at(10, 30, 23, 59), tz))
+        assertEquals(PENDING, a.status(at(10, 31, 0, 1), tz))
     }
 
     @Test
     fun undo_restoresRed() {
-        val now = at(10, 20)
+        val now = at(10, 21)
         val missed = activity(7, createdAt = at(10, 7))
         assertEquals(MISSED, missed.status(now, tz))
 
@@ -61,7 +80,8 @@ class ActivityScheduleTest {
 
     @Test
     fun undo_restoresYellowWithEarlierCompletion() {
-        val now = at(10, 20)
+        // Completed 8 Oct: due again from the 15th, yellow from the 22nd
+        val now = at(10, 23)
         val late = activity(7, createdAt = at(10, 7), lastCompletedAt = at(10, 8))
         assertEquals(LATE, late.status(now, tz))
 
@@ -71,17 +91,18 @@ class ActivityScheduleTest {
     }
 
     @Test
-    fun threeDays_cyclesAnchoredToCreationDay() {
-        // Cycles: [Oct 7, Oct 10), [Oct 10, Oct 13), [Oct 13, Oct 16)
+    fun threeDays_countFromCreationThenFromCompletion() {
+        // Created 7 Oct: neutral 7-9, yellow 10-12, red from the 13th
         val a = activity(3, createdAt = at(10, 7, 15))
         assertEquals(PENDING, a.status(at(10, 9, 23, 59), tz))
         assertEquals(LATE, a.status(at(10, 10, 0, 1), tz))
         assertEquals(MISSED, a.status(at(10, 13, 0, 1), tz))
 
+        // Completed on the 11th: done 11-13, due again 14-16, yellow from the 17th
         val done = a.copy(lastCompletedAt = at(10, 11))
-        assertEquals(COMPLETED, done.status(at(10, 12, 23, 59), tz))
-        assertEquals(PENDING, done.status(at(10, 13, 0, 1), tz))
-        assertEquals(LATE, done.status(at(10, 16, 0, 1), tz))
+        assertEquals(COMPLETED, done.status(at(10, 13, 23, 59), tz))
+        assertEquals(PENDING, done.status(at(10, 14, 0, 1), tz))
+        assertEquals(LATE, done.status(at(10, 17, 0, 1), tz))
     }
 
     @Test
@@ -94,12 +115,13 @@ class ActivityScheduleTest {
     }
 
     @Test
-    fun twoWeeks_alignedToMonday() {
-        // Created Wed Oct 7 -> cycles start Mon Oct 5, Mon Oct 19, Mon Nov 2
+    fun twoWeeks_countFromTheDayItWasCreated() {
+        // Created Wed 7 Oct: neutral until Tue 20 Oct, yellow until Tue 3 Nov, then red
         val a = activity(14, createdAt = at(10, 7))
-        assertEquals(PENDING, a.status(at(10, 18, 23, 59), tz))
-        assertEquals(LATE, a.status(at(10, 19, 0, 1), tz))
-        assertEquals(MISSED, a.status(at(11, 2, 0, 1), tz))
+        assertEquals(PENDING, a.status(at(10, 20, 23, 59), tz))
+        assertEquals(LATE, a.status(at(10, 21, 0, 1), tz))
+        assertEquals(LATE, a.status(at(11, 3, 23, 59), tz))
+        assertEquals(MISSED, a.status(at(11, 4, 0, 1), tz))
     }
 
     @Test
@@ -111,12 +133,19 @@ class ActivityScheduleTest {
     }
 
     @Test
-    fun daysLeft_countsTodayUntilCycleEnd() {
+    fun daysLeft_countsTodayUntilTheNextChange() {
+        // Created Wed 7 Oct: the neutral week is Wed 7 - Tue 13
         val weekly = activity(7, createdAt = at(10, 7))
-        assertEquals(4, weekly.daysLeftInCycle(at(10, 8), tz))   // Thu: Thu, Fri, Sat, Sun
-        assertEquals(1, weekly.daysLeftInCycle(at(10, 11, 23), tz)) // Sun: last day
-        assertEquals(7, weekly.daysLeftInCycle(at(10, 12, 0, 1), tz)) // Mon: new week
-        assertEquals(1, activity(1, createdAt = at(10, 7)).daysLeftInCycle(at(10, 9), tz))
+        assertEquals(7, weekly.daysLeftInPeriod(at(10, 7, 12, 1), tz))
+        assertEquals(6, weekly.daysLeftInPeriod(at(10, 8), tz))
+        assertEquals(1, weekly.daysLeftInPeriod(at(10, 13, 23), tz)) // last day
+        assertEquals(7, weekly.daysLeftInPeriod(at(10, 14, 0, 1), tz)) // the yellow week starts
+        assertEquals(1, activity(1, createdAt = at(10, 7)).daysLeftInPeriod(at(10, 9), tz))
+
+        // Done on Thu 8 Oct: six more days after the 9th until it's due again
+        val done = weekly.copy(lastCompletedAt = at(10, 8))
+        assertEquals(6, done.daysLeftInPeriod(at(10, 9), tz))
+        assertEquals(1, done.daysLeftInPeriod(at(10, 14), tz))
     }
 
     @Test
@@ -124,7 +153,8 @@ class ActivityScheduleTest {
         val now = at(10, 20)
         val weeklyPending = activity(7, createdAt = at(10, 19)).copy(name = "weeklyPending")
         val dailyPending = activity(1, createdAt = at(10, 20)).copy(name = "dailyPending")
-        val weeklyLate = activity(7, createdAt = at(10, 7), lastCompletedAt = at(10, 8)).copy(name = "weeklyLate")
+        // Completed 1 Oct: due again from the 8th, yellow from the 15th
+        val weeklyLate = activity(7, createdAt = at(9, 28), lastCompletedAt = at(10, 1)).copy(name = "weeklyLate")
         val threeDayDone = activity(3, createdAt = at(10, 20), lastCompletedAt = at(10, 20)).copy(name = "threeDayDone")
         val dailyDone = activity(1, createdAt = at(10, 20), lastCompletedAt = at(10, 20)).copy(name = "dailyDone")
         val weeklyPending2 = activity(7, createdAt = at(10, 19)).copy(name = "weeklyPending2")
@@ -141,11 +171,13 @@ class ActivityScheduleTest {
     @Test
     fun resetValues_makeActivityNeutral() {
         val now = at(10, 20)
-        val missed = activity(7, createdAt = at(10, 1), lastCompletedAt = at(10, 1))
+        // Completed 20 Sep: red from 11 Oct
+        val missed = activity(7, createdAt = at(9, 20), lastCompletedAt = at(9, 20))
         assertEquals(MISSED, missed.status(now, tz))
         // Same values the "reset all" query writes
         val reset = missed.copy(createdAt = now, lastCompletedAt = 0L, previousCompletedAt = 0L)
         assertEquals(PENDING, reset.status(now, tz))
+        assertEquals(7, reset.daysLeftInPeriod(now, tz))
     }
 
     @Test

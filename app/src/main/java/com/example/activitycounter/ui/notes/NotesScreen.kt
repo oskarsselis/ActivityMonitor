@@ -167,7 +167,10 @@ private fun ChecklistPreview(items: List<ChecklistItem>) {
     val shown = items.take(MAX_PREVIEW_ITEMS)
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         shown.forEach { item ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier.padding(start = if (item.isChild) 18.dp else 0.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 CheckGlyph(item.checked)
                 Spacer(Modifier.width(8.dp))
                 Text(

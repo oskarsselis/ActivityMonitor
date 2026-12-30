@@ -27,14 +27,14 @@ import com.example.activitycounter.data.ActivityViewModel
 import com.example.activitycounter.model.ActivityItem
 import com.example.activitycounter.model.ActivityStatus
 import com.example.activitycounter.model.PERIOD_OPTIONS_DAYS
-import com.example.activitycounter.model.daysLeftInCycle
+import com.example.activitycounter.model.daysLeftInPeriod
 import com.example.activitycounter.model.periodLabel
 import com.example.activitycounter.model.sortedByUrgency
 import com.example.activitycounter.ui.components.EditDeleteMenu
 import com.example.activitycounter.ui.components.EmptyState
+import com.example.activitycounter.ui.components.currentTimeByMinute
 import com.example.activitycounter.ui.theme.StatusColors
 import com.example.activitycounter.ui.theme.statusColors
-import kotlinx.coroutines.delay
 
 private const val DEFAULT_PERIOD_DAYS = 7
 
@@ -43,13 +43,8 @@ private const val DEFAULT_PERIOD_DAYS = 7
 fun ActivitiesScreen(viewModel: ActivityViewModel = viewModel()) {
     val activities by viewModel.activities.collectAsState()
 
-    // Ticks every minute so colors roll over at period boundaries while the app is open
-    val now by produceState(System.currentTimeMillis()) {
-        while (true) {
-            delay(60_000)
-            value = System.currentTimeMillis()
-        }
-    }
+    // So colors roll over at period boundaries while the app is open
+    val now by currentTimeByMinute()
 
     val rows = activities?.sortedByUrgency(now)
 
@@ -107,7 +102,7 @@ fun ActivitiesScreen(viewModel: ActivityViewModel = viewModel()) {
                     ActivityCard(
                         activity = activity,
                         status = status,
-                        daysLeft = activity.daysLeftInCycle(now),
+                        daysLeft = activity.daysLeftInPeriod(now),
                         onToggleCompleted = { viewModel.toggleCompleted(activity) },
                         onEdit = { activityToEdit = activity },
                         onDelete = { viewModel.deleteActivity(activity) },

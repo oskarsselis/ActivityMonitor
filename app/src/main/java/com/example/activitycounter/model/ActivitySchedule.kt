@@ -29,49 +29,61 @@ private const val DAY_MILLIS = 24 * 60 * 60 * 1000L
 private fun epochDay(millis: Long, tz: TimeZone): Long =
     (millis + tz.getOffset(millis)).floorDiv(DAY_MILLIS)
 
-private fun startOfDayMillis(epochDay: Long, tz: TimeZone): Long =
+private fun startOfDayMillis(epochDay: Long, tz: TimeZone): Long = timeOnDay(epochDay, hour = 0, tz)
+
+// The given wall-clock hour on that day, also across daylight saving changes
+private fun timeOnDay(epochDay: Long, hour: Int, tz: TimeZone): Long =
     Calendar.getInstance(tz).apply {
         clear()
-        set(1970, Calendar.JANUARY, 1)
+        set(1970, Calendar.JANUARY, 1, hour, 0)
         add(Calendar.DAY_OF_YEAR, epochDay.toInt())
     }.timeInMillis
 
 // 1970-01-01 was a Thursday, so +3 makes Monday = 0.
 private fun mondayOf(epochDay: Long): Long = epochDay - (epochDay + 3).mod(7L)
 
-// Cycles tile back-to-back from the creation day; week-based periods start on Monday.
-private fun ActivityItem.anchorDay(tz: TimeZone): Long {
-    val createdDay = epochDay(createdAt, tz)
-    return if (periodDays % 7 == 0) mondayOf(createdDay) else createdDay
-}
-
-private fun ActivityItem.cycleIndex(millis: Long, tz: TimeZone): Long =
-    (epochDay(millis, tz) - anchorDay(tz)).floorDiv(periodDays.toLong())
-
+// Only the database upgrade from the old counter still thinks in calendar weeks
 fun startOfCurrentWeekMillis(now: Long, tz: TimeZone = TimeZone.getDefault()): Long =
     startOfDayMillis(mondayOf(epochDay(now, tz)), tz)
 
+// The first day on which the activity is due again: the day it was created, or one period after
+// the day it was last completed. Periods are counted from that day, so a weekly activity
+// completed on a Thursday is done until the next Thursday, whatever day the week starts on.
+// Days change at midnight.
+private fun ActivityItem.dueFromDay(tz: TimeZone): Long =
+    if (lastCompletedAt > 0L) epochDay(lastCompletedAt, tz) + periodDays else epochDay(createdAt, tz)
+
+// Whole periods that have passed since it became due; negative while it's still done
+private fun ActivityItem.periodsSinceDue(now: Long, tz: TimeZone): Long =
+    (epochDay(now, tz) - dueFromDay(tz)).floorDiv(periodDays.toLong())
+
 fun ActivityItem.status(now: Long, tz: TimeZone = TimeZone.getDefault()): ActivityStatus {
-    val current = cycleIndex(now, tz)
-    // The first cycle that counts as "due": the creation cycle, or the one after the last completion.
-    val firstDueCycle = if (lastCompletedAt > 0L) {
-        val completedCycle = cycleIndex(lastCompletedAt, tz)
-        if (completedCycle == current) return ActivityStatus.COMPLETED
-        completedCycle + 1
-    } else {
-        0L
-    }
-    return when (current - firstDueCycle) {
-        in Long.MIN_VALUE..0L -> ActivityStatus.PENDING
-        1L -> ActivityStatus.LATE
+    val periods = periodsSinceDue(now, tz)
+    return when {
+        periods < 0L -> if (lastCompletedAt > 0L) ActivityStatus.COMPLETED else ActivityStatus.PENDING
+        periods == 0L -> ActivityStatus.PENDING
+        periods == 1L -> ActivityStatus.LATE
         else -> ActivityStatus.MISSED
     }
 }
 
-// Days left in the current cycle, counting today (1 = today is the last day).
-fun ActivityItem.daysLeftInCycle(now: Long, tz: TimeZone = TimeZone.getDefault()): Int {
-    val endDay = anchorDay(tz) + (cycleIndex(now, tz) + 1) * periodDays
-    return (endDay - epochDay(now, tz)).toInt()
+// First day on which the activity is red, unless it's completed before then
+private fun ActivityItem.redDay(tz: TimeZone): Long = dueFromDay(tz) + 2 * periodDays
+
+fun ActivityItem.turnsRedAt(tz: TimeZone = TimeZone.getDefault()): Long = startOfDayMillis(redDay(tz), tz)
+
+const val RED_WARNING_HOUR = 9
+
+// When to warn that it's about to turn red: in the morning of the last day before that
+fun ActivityItem.redWarningAt(tz: TimeZone = TimeZone.getDefault()): Long =
+    timeOnDay(redDay(tz) - 1, RED_WARNING_HOUR, tz)
+
+// Days left before the status changes next, counting today (1 = today is the last day)
+fun ActivityItem.daysLeftInPeriod(now: Long, tz: TimeZone = TimeZone.getDefault()): Int {
+    val periods = periodsSinceDue(now, tz)
+    // While it's done, the next change is the day it becomes due again
+    val nextChangeDay = if (periods < 0L) dueFromDay(tz) else dueFromDay(tz) + (periods + 1) * periodDays
+    return (nextChangeDay - epochDay(now, tz)).toInt()
 }
 
 // Most urgent first; within the same status, shorter periods first, then original order.
@@ -82,7 +94,7 @@ fun List<ActivityItem>.sortedByUrgency(
     map { it to it.status(now, tz) }
         .sortedWith(compareBy({ it.second }, { it.first.periodDays }))
 
-// Completes the activity for the current cycle, or undoes that completion if already done.
+// Completes the activity, which starts a new period from today, or undoes that if it's done.
 fun ActivityItem.toggleCompleted(now: Long, tz: TimeZone = TimeZone.getDefault()): ActivityItem =
     if (status(now, tz) == ActivityStatus.COMPLETED) {
         copy(lastCompletedAt = previousCompletedAt)

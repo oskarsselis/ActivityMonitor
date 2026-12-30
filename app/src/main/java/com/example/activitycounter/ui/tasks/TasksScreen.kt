@@ -1,5 +1,8 @@
 package com.example.activitycounter.ui.tasks
 
+import android.content.Context
+import android.text.format.DateFormat
+import android.text.format.DateUtils
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -15,6 +18,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.*
@@ -26,6 +31,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
@@ -33,17 +39,26 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.activitycounter.data.AppSettings
 import com.example.activitycounter.data.TasksViewModel
 import com.example.activitycounter.model.TaskGroup
 import com.example.activitycounter.model.TaskItem
 import com.example.activitycounter.model.buildTaskBoard
+import com.example.activitycounter.model.dueTimeOf
 import com.example.activitycounter.model.inDisplayOrder
+import com.example.activitycounter.model.localDayAsUtcMidnight
+import com.example.activitycounter.model.nextFullHour
+import com.example.activitycounter.notifications.ReminderNotifier
 import com.example.activitycounter.ui.components.EditDeleteMenu
 import com.example.activitycounter.ui.components.EmptyState
 import com.example.activitycounter.ui.components.checkedTextColor
+import com.example.activitycounter.ui.components.currentTimeByMinute
 import com.example.activitycounter.ui.components.greyCheckboxColors
 import com.example.activitycounter.ui.theme.NewFolderIcon
+import java.util.Calendar
 import kotlinx.coroutines.launch
 
 // The task dialog edits [task], or adds a new task, preselecting [groupId]
@@ -62,6 +77,10 @@ fun TasksScreen(viewModel: TasksViewModel = viewModel()) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+
+    val context = LocalContext.current
+    // So a task shows as overdue once its due time passes while the screen is open
+    val now by currentTimeByMinute()
 
     var taskDialog by remember { mutableStateOf<TaskDialogRequest?>(null) }
     var groupDialog by remember { mutableStateOf<GroupDialogRequest?>(null) }
@@ -124,6 +143,8 @@ fun TasksScreen(viewModel: TasksViewModel = viewModel()) {
                 fun Task(task: TaskItem, groupLabel: String? = null, modifier: Modifier) = TaskCard(
                     task = task,
                     groupLabel = groupLabel,
+                    dueLabel = task.dueAt?.let { formatDue(context, it) },
+                    isOverdue = !task.isDone && task.dueAt != null && task.dueAt <= now,
                     onDoneChange = { viewModel.setDone(task, it) },
                     onEdit = { taskDialog = TaskDialogRequest(task = task) },
                     onDelete = { deleteWithUndo(listOf(task), "Task deleted") },
@@ -217,12 +238,13 @@ fun TasksScreen(viewModel: TasksViewModel = viewModel()) {
             confirmLabel = if (editing == null) "Add" else "Save",
             initialText = editing?.title.orEmpty(),
             initialGroupId = editing?.groupId ?: request.groupId,
+            initialDueAt = editing?.dueAt,
             groups = groups.orEmpty().inDisplayOrder(),
             isGroupNameTaken = { viewModel.isGroupNameTaken(it) },
             onCreateGroup = { name, onCreated -> viewModel.addGroup(name, onCreated) },
-            onConfirm = { text, groupId ->
-                if (editing == null) viewModel.addTask(text, groupId)
-                else viewModel.editTask(editing, text, groupId)
+            onConfirm = { text, groupId, dueAt ->
+                if (editing == null) viewModel.addTask(text, groupId, dueAt)
+                else viewModel.editTask(editing, text, groupId, dueAt)
                 taskDialog = null
             },
             onDismiss = { taskDialog = null }
@@ -286,6 +308,8 @@ fun TasksScreen(viewModel: TasksViewModel = viewModel()) {
 private fun TaskCard(
     task: TaskItem,
     groupLabel: String?,
+    dueLabel: String?,
+    isOverdue: Boolean,
     onDoneChange: (Boolean) -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
@@ -325,6 +349,17 @@ private fun TaskCard(
                     color = if (task.isDone) checkedTextColor() else MaterialTheme.colorScheme.onSurface,
                     textDecoration = if (task.isDone) TextDecoration.LineThrough else null
                 )
+                if (dueLabel != null) {
+                    Text(
+                        text = if (isOverdue) "Overdue \u00B7 $dueLabel" else "Due $dueLabel",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = when {
+                            task.isDone -> checkedTextColor()
+                            isOverdue -> MaterialTheme.colorScheme.error
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                }
                 if (groupLabel != null) {
                     Text(
                         text = groupLabel,
@@ -434,15 +469,22 @@ private fun TaskDialog(
     confirmLabel: String,
     initialText: String,
     initialGroupId: Int?,
+    initialDueAt: Long?,
     groups: List<TaskGroup>,
     isGroupNameTaken: (String) -> Boolean,
     onCreateGroup: (name: String, onCreated: (Int) -> Unit) -> Unit,
-    onConfirm: (text: String, groupId: Int?) -> Unit,
+    onConfirm: (text: String, groupId: Int?, dueAt: Long?) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     // A task whose group was deleted is treated as having no group
     var groupId by rememberSaveable { mutableStateOf(initialGroupId?.takeIf { id -> groups.any { it.id == id } }) }
+    var dueAt by rememberSaveable { mutableStateOf(initialDueAt) }
     var showNewGroup by remember { mutableStateOf(false) }
+
+    val notificationsOn by AppSettings.get(context).notificationsEnabled.collectAsState()
+    // A newly chosen time must still be ahead; a due time that was already saved may have passed
+    val duePassed = dueAt.let { it != null && it != initialDueAt && it <= System.currentTimeMillis() }
 
     TextInputDialog(
         title = title,
@@ -450,7 +492,8 @@ private fun TaskDialog(
         fieldLabel = "Task",
         placeholder = "e.g. Renew passport",
         initialText = initialText,
-        onConfirm = { onConfirm(it, groupId) },
+        confirmEnabled = !duePassed,
+        onConfirm = { onConfirm(it, groupId, dueAt) },
         onDismiss = onDismiss
     ) {
         Spacer(Modifier.height(12.dp))
@@ -459,6 +502,15 @@ private fun TaskDialog(
             selected = groupId,
             onSelect = { groupId = it },
             onNewGroup = { showNewGroup = true }
+        )
+        Spacer(Modifier.height(8.dp))
+        DueDateField(
+            dueAt = dueAt,
+            onChange = { dueAt = it },
+            error = if (duePassed) "This time has already passed" else null,
+            hint = if (dueAt != null && !(notificationsOn && ReminderNotifier.canNotify(context))) {
+                "Notifications are off, so you won\u2019t get a reminder. Turn them on in Settings."
+            } else null
         )
     }
 
@@ -518,6 +570,122 @@ private fun GroupPicker(
     }
 }
 
+private fun formatDue(context: Context, dueAt: Long): String = DateUtils.formatDateTime(
+    context,
+    dueAt,
+    DateUtils.FORMAT_SHOW_WEEKDAY or DateUtils.FORMAT_ABBREV_WEEKDAY or
+        DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_ABBREV_MONTH or DateUtils.FORMAT_SHOW_TIME
+)
+
+@Composable
+private fun DueDateField(dueAt: Long?, onChange: (Long?) -> Unit, error: String?, hint: String?) {
+    val context = LocalContext.current
+    var pickerOpen by remember { mutableStateOf(false) }
+
+    Column {
+        Text("Due date", style = MaterialTheme.typography.titleSmall)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            AssistChip(
+                onClick = { pickerOpen = true },
+                label = { Text(dueAt?.let { formatDue(context, it) } ?: "Add due date") },
+                leadingIcon = {
+                    Icon(
+                        Icons.Default.DateRange,
+                        contentDescription = null,
+                        modifier = Modifier.size(AssistChipDefaults.IconSize)
+                    )
+                }
+            )
+            if (dueAt != null) {
+                IconButton(onClick = { onChange(null) }) {
+                    Icon(
+                        Icons.Default.Close,
+                        contentDescription = "Remove due date",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+        when {
+            error != null -> Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            hint != null -> Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+
+    if (pickerOpen) {
+        DueDatePicker(
+            initial = dueAt ?: nextFullHour(System.currentTimeMillis()),
+            onPicked = {
+                onChange(it)
+                pickerOpen = false
+            },
+            onDismiss = { pickerOpen = false }
+        )
+    }
+}
+
+// Asks for the day first, then the time
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DueDatePicker(initial: Long, onPicked: (Long) -> Unit, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    var pickingTime by remember { mutableStateOf(false) }
+    val dateState = rememberDatePickerState(initialSelectedDateMillis = localDayAsUtcMidnight(initial))
+    val initialTime = remember { Calendar.getInstance().apply { timeInMillis = initial } }
+    val timeState = rememberTimePickerState(
+        initialHour = initialTime.get(Calendar.HOUR_OF_DAY),
+        initialMinute = initialTime.get(Calendar.MINUTE),
+        is24Hour = DateFormat.is24HourFormat(context)
+    )
+
+    if (!pickingTime) {
+        DatePickerDialog(
+            onDismissRequest = onDismiss,
+            confirmButton = {
+                TextButton(onClick = { pickingTime = true }, enabled = dateState.selectedDateMillis != null) {
+                    Text("Next")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            }
+        ) {
+            DatePicker(state = dateState)
+        }
+    } else {
+        // Material 3 has a time picker but, in this version, no dialog for it
+        Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Surface(
+                shape = MaterialTheme.shapes.extraLarge,
+                tonalElevation = 6.dp,
+                modifier = Modifier
+                    .width(IntrinsicSize.Min)
+                    .height(IntrinsicSize.Min)
+            ) {
+                Column(modifier = Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = "Select time",
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 20.dp)
+                    )
+                    TimePicker(state = timeState)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { pickingTime = false }) { Text("Back") }
+                        TextButton(
+                            onClick = {
+                                val day = dateState.selectedDateMillis ?: return@TextButton
+                                onPicked(dueTimeOf(day, timeState.hour, timeState.minute))
+                            }
+                        ) { Text("OK") }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun GroupDialog(
     title: String,
@@ -550,11 +718,13 @@ private fun TextInputDialog(
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit,
     errorFor: (String) -> String? = { null },
+    // False while something in extraContent is invalid
+    confirmEnabled: Boolean = true,
     extraContent: @Composable ColumnScope.() -> Unit = {}
 ) {
     var text by rememberSaveable { mutableStateOf(initialText) }
     val error = errorFor(text)
-    val canSave = text.isNotBlank() && error == null
+    val canSave = text.isNotBlank() && error == null && confirmEnabled
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
 

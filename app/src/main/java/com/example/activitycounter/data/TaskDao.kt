@@ -11,6 +11,10 @@ interface TaskDao {
     @Query("SELECT * FROM tasks")
     fun getAllTasks(): Flow<List<TaskItem>>
 
+    // One read of the current tasks, for planning reminders
+    @Query("SELECT * FROM tasks")
+    suspend fun getTasksNow(): List<TaskItem>
+
     @Insert
     suspend fun insert(task: TaskItem)
 

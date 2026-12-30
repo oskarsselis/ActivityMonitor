@@ -10,6 +10,10 @@ interface ActivityDao {
     @Query("SELECT * FROM activities ORDER BY id ASC")
     fun getAllActivities(): Flow<List<ActivityItem>>
 
+    // One read of the current activities, for planning reminders
+    @Query("SELECT * FROM activities")
+    suspend fun getActivitiesNow(): List<ActivityItem>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(activity: ActivityItem)
 

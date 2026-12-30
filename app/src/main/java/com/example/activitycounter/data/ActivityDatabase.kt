@@ -14,7 +14,7 @@ import com.example.activitycounter.model.startOfCurrentWeekMillis
 
 @Database(
     entities = [ActivityItem::class, Note::class, TaskItem::class, TaskGroup::class],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class ActivityDatabase : RoomDatabase() {
@@ -119,17 +119,28 @@ abstract class ActivityDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Existing tasks start without a due date
+                db.execSQL("ALTER TABLE tasks ADD COLUMN dueAt INTEGER")
+            }
+        }
+
         fun getDatabase(context: Context): ActivityDatabase {
             return INSTANCE ?: synchronized(this) {
-                val instance = Room.databaseBuilder(
+                // Checked again inside the lock: screens and background work can ask at the same
+                // moment, and they must all share one instance. A second instance wouldn't hear
+                // about changes made through the first.
+                INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     ActivityDatabase::class.java,
                     "activity_database"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(
+                        MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7
+                    )
                     .build()
-                INSTANCE = instance
-                instance
+                    .also { INSTANCE = it }
             }
         }
     }

@@ -23,16 +23,16 @@ class TasksViewModel(application: Application) : AndroidViewModel(application) {
     val groups: StateFlow<List<TaskGroup>?> = dao.getAllGroups()
         .stateIn(viewModelScope, SharingStarted.Lazily, null)
 
-    fun addTask(title: String, groupId: Int?) = viewModelScope.launch {
-        dao.insert(TaskItem(title = title.trim(), groupId = groupId))
+    fun addTask(title: String, groupId: Int?, dueAt: Long?) = viewModelScope.launch {
+        dao.insert(TaskItem(title = title.trim(), groupId = groupId, dueAt = dueAt))
     }
 
     fun setDone(task: TaskItem, done: Boolean) = viewModelScope.launch {
         dao.update(task.withDone(done, System.currentTimeMillis()))
     }
 
-    fun editTask(task: TaskItem, title: String, groupId: Int?) = viewModelScope.launch {
-        dao.update(task.copy(title = title.trim(), groupId = groupId))
+    fun editTask(task: TaskItem, title: String, groupId: Int?, dueAt: Long?) = viewModelScope.launch {
+        dao.update(task.copy(title = title.trim(), groupId = groupId, dueAt = dueAt))
     }
 
     fun deleteTasks(tasks: List<TaskItem>) = viewModelScope.launch {
